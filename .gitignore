@@ -1,3 +1,4 @@
-.env 
-audit.log 
-node_modules/
+﻿node_modules/
+.env
+*.log
+server/audit.log
