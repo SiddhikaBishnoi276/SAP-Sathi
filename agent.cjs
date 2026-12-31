@@ -1,9 +1,45 @@
 const readline = require('readline');
+const fs = require('fs');
+const path = require('path');
 const { BLOCKED, read_screen, read_source, open_tcode } = require('./tools.cjs');
 const { createMaskSession } = require('./mask.cjs');
+const { detectPlaybook, PLAYBOOKS } = require('./playbooks.cjs');
 
+function loadDotEnvFallback() {
+  const envPath = path.join(__dirname, '.env');
+  if (fs.existsSync(envPath)) {
+    const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eqIndex = trimmed.indexOf('=');
+      if (eqIndex === -1) continue;
+      const key = trimmed.slice(0, eqIndex).trim();
+      let val = trimmed.slice(eqIndex + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      if (!process.env[key]) {
+        process.env[key] = val;
+      }
+    }
+  }
+  if (!process.env.GEMINI_API_KEY) {
+    process.env.GEMINI_API_KEY =
+      process.env.GOOGLE_API_KEY ||
+      process.env.geminiapikey ||
+      process.env.GEMINIAPIKEY ||
+      '';
+  }
+}
+
+loadDotEnvFallback();
 
 const MAX_STEPS = 5;
+
 function askAllowCli(label) {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   return new Promise((resolve) =>
@@ -63,6 +99,8 @@ async function runAgent({ prompt, orgList = [], approveFn = askAllowCli }) {
   }
 
   const masker = createMaskSession(orgList);
+  const playbookKey = detectPlaybook(prompt);
+  const activePlaybook = playbookKey ? PLAYBOOKS[playbookKey] : null;
   const trace = [];
   let misses = 0;
 
@@ -78,6 +116,9 @@ async function runAgent({ prompt, orgList = [], approveFn = askAllowCli }) {
       'Never propose save, delete, activate, or transport actions.',
       `Step ${step}/${MAX_STEPS}.`,
       `User goal: ${maskedPrompt}`,
+      activePlaybook
+        ? `Active playbook (${playbookKey} - ${activePlaybook.title}): ${activePlaybook.promptHint} Steps: ${activePlaybook.steps.join(' -> ')}.`
+        : 'Active playbook: none (general read-only investigation).',
       `Latest observation (masked): ${maskedObs}`,
       'Reply in JSON only with ONE of:',
       '{"action":"read_screen","reason":"..."}',
@@ -91,6 +132,7 @@ async function runAgent({ prompt, orgList = [], approveFn = askAllowCli }) {
     if (plan.action === 'done' || !plan.action) {
       return {
         ok: true,
+        playbook: playbookKey,
         output: masker.unmask(plan.answer || 'Done.'),
         maskedSummary: masker.summary(),
         trace
@@ -110,12 +152,12 @@ async function runAgent({ prompt, orgList = [], approveFn = askAllowCli }) {
     } else if (plan.action === 'open_tcode') {
       const tcode = String(plan.tcode || '').toUpperCase().replace(/[^A-Z0-9_]/g, '');
       if (!tcode || BLOCKED.some((b) => tcode.includes(b))) {
-        return { ok: false, blocked: true, output: `Blocked for safety: ${tcode}`, trace };
+        return { ok: false, blocked: true, playbook: playbookKey, output: `Blocked for safety: ${tcode}`, trace };
       }
       const allowed = await approveFn(`open_tcode ${tcode} (${plan.reason || ''})`);
       if (!allowed) {
         trace.push(`Step ${step}: open_tcode ${tcode} -> DENIED`);
-        return { ok: false, cancelled: true, output: `Cancelled by user (${tcode}).`, trace };
+        return { ok: false, cancelled: true, playbook: playbookKey, output: `Cancelled by user (${tcode}).`, trace };
       }
       const res = open_tcode(tcode);
       trace.push(`Step ${step}: open_tcode ${tcode} -> ${res.ok ? 'opened' : 'error'}`);
@@ -130,6 +172,7 @@ async function runAgent({ prompt, orgList = [], approveFn = askAllowCli }) {
     if (misses >= 2) {
       return {
         ok: false,
+        playbook: playbookKey,
         output: 'Stopped early: unexpected screen/result twice in a row.',
         maskedSummary: masker.summary(),
         trace
@@ -139,6 +182,7 @@ async function runAgent({ prompt, orgList = [], approveFn = askAllowCli }) {
 
   return {
     ok: true,
+    playbook: playbookKey,
     output: `Reached max steps (${MAX_STEPS}).\nLast state: ${masker.unmask(lastObservation)}`,
     maskedSummary: masker.summary(),
     trace
