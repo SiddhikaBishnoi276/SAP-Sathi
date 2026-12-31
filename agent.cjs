@@ -154,6 +154,23 @@ async function runAgent({ prompt, orgList = [], approveFn = askAllowCli }) {
       if (!tcode || BLOCKED.some((b) => tcode.includes(b))) {
         return { ok: false, blocked: true, playbook: playbookKey, output: `Blocked for safety: ${tcode}`, trace };
       }
+
+      const prevSig = screen && screen.ok
+        ? `${screen.session || 0}:${screen.tcode || ''}:${screen.program || ''}:${screen.screen || ''}`
+        : '';
+
+      const isSameExactState =
+        !plan.newSession &&
+        prevSig &&
+        prevSig.startsWith(`${screen.session || 0}:${tcode}:`) &&
+        trace.some((t) => t.includes(`open_tcode ${tcode} -> opened`));
+
+      if (isSameExactState && screen.program && screen.program !== 'SAPLS38E') {
+        trace.push(`Step ${step}: open_tcode ${tcode} -> skipped (already active in session ${screen.session || 0})`);
+        lastObservation = JSON.stringify({ ok: true, skippedDuplicate: true, screen });
+        continue;
+      }
+
       const allowed = await approveFn(`open_tcode ${tcode} (${plan.reason || ''})`);
       if (!allowed) {
         trace.push(`Step ${step}: open_tcode ${tcode} -> DENIED`);
